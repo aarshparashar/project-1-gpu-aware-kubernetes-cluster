@@ -1,147 +1,100 @@
 package main
 
 import (
-	"log"
+	"context"
+	"errors"
+	"log/slog"
 	"net/http"
-	"sync"
+	"os"
+	"os/signal"
+	"strconv"
+	"syscall"
 	"time"
 
-	"github.com/gin-gonic/gin"
-)
-
-// Models
-type Job struct {
-	ID        string `json:"id"`
-	Priority  int    `json:"priority"`
-	GPUReq    int    `json:"gpu_req"` // e.g., 1 GPU
-	MemoryReq int    `json:"memory_req"`
-	Status    string `json:"status"` // pending, running, completed
-	NodeID    string `json:"node_id"`
-}
-
-type Node struct {
-	ID          string    `json:"id"`
-	GPUType     string    `json:"gpu_type"`
-	GPUCapacity int       `json:"gpu_capacity"`
-	GPUUsed     int       `json:"gpu_used"`
-	LastSeen    time.Time `json:"last_seen"`
-}
-
-var (
-	jobs  = make(map[string]*Job)
-	nodes = make(map[string]*Node)
-	mu    sync.RWMutex
+	"github.com/aarshparashar/project-1-gpu-aware-kubernetes-cluster/internal/cluster"
+	"github.com/aarshparashar/project-1-gpu-aware-kubernetes-cluster/internal/metrics"
+	"github.com/aarshparashar/project-1-gpu-aware-kubernetes-cluster/internal/scheduler"
 )
 
 func main() {
-	r := gin.Default()
+	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 
-	r.GET("/health", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"status": "healthy"})
-	})
+	state := cluster.NewState(
+		envInt("DEFAULT_TENANT_GPU_QUOTA", 8),
+		envDuration("NODE_TIMEOUT", 15*time.Second),
+	)
+	srv := &Server{state: state, metrics: metrics.New(state), log: log}
 
-	// Job Endpoints
-	r.POST("/api/v1/jobs", submitJob)
-	r.GET("/api/v1/jobs/pending", getPendingJobs)
-	r.PUT("/api/v1/jobs/:id/assign", assignJob)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 
-	// Node Endpoints
-	r.POST("/api/v1/nodes/register", registerNode)
-	r.GET("/api/v1/nodes", getNodes)
+	go srv.runScheduler(ctx, envDuration("SCHEDULER_INTERVAL", time.Second))
 
-	log.Println("Control Plane starting on port 8080...")
-	r.Run(":8080")
-}
-
-func submitJob(c *gin.Context) {
-	var job Job
-	if err := c.ShouldBindJSON(&job); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
+	httpSrv := &http.Server{
+		Addr:              ":" + envString("PORT", "8080"),
+		Handler:           srv.Router(),
+		ReadHeaderTimeout: 5 * time.Second,
 	}
-	
-	job.Status = "pending"
-	
-	mu.Lock()
-	jobs[job.ID] = &job
-	mu.Unlock()
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = httpSrv.Shutdown(shutdownCtx)
+	}()
 
-	c.JSON(http.StatusCreated, job)
+	log.Info("control plane starting", "addr", httpSrv.Addr)
+	if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Error("server failed", "error", err)
+		os.Exit(1)
+	}
 }
 
-func getPendingJobs(c *gin.Context) {
-	mu.RLock()
-	defer mu.RUnlock()
-
-	var pending []*Job
-	for _, j := range jobs {
-		if j.Status == "pending" {
-			pending = append(pending, j)
+// runScheduler requeues work from dead nodes, then places pending jobs.
+func (s *Server) runScheduler(ctx context.Context, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.scheduleOnce()
 		}
 	}
-	c.JSON(http.StatusOK, pending)
 }
 
-func assignJob(c *gin.Context) {
-	jobID := c.Param("id")
-	var req struct {
-		NodeID string `json:"node_id"`
+func (s *Server) scheduleOnce() {
+	start := time.Now()
+	for _, id := range s.state.ReapStaleNodes() {
+		s.metrics.JobsRequeued.Inc()
+		s.log.Warn("job requeued: node stopped heartbeating", "job", id)
 	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
+	for _, p := range scheduler.Plan(s.state.Snapshot()) {
+		if _, err := s.place(p.JobID, p.NodeID); err != nil {
+			// A concurrent change made the plan stale; the next cycle replans.
+			s.log.Debug("placement skipped", "job", p.JobID, "node", p.NodeID, "error", err)
+		}
 	}
-
-	mu.Lock()
-	defer mu.Unlock()
-
-	job, exists := jobs[jobID]
-	if !exists {
-		c.JSON(http.StatusNotFound, gin.H{"error": "Job not found"})
-		return
-	}
-
-	node, exists := nodes[req.NodeID]
-	if !exists {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Node not found"})
-		return
-	}
-
-	if node.GPUCapacity-node.GPUUsed < job.GPUReq {
-		c.JSON(http.StatusConflict, gin.H{"error": "Node lacks GPU capacity"})
-		return
-	}
-
-	job.Status = "running"
-	job.NodeID = node.ID
-	node.GPUUsed += job.GPUReq
-
-	c.JSON(http.StatusOK, job)
+	s.metrics.ObserveCycle(time.Since(start))
 }
 
-func registerNode(c *gin.Context) {
-	var node Node
-	if err := c.ShouldBindJSON(&node); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
+func envString(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
 	}
-
-	node.LastSeen = time.Now()
-	
-	mu.Lock()
-	nodes[node.ID] = &node
-	mu.Unlock()
-
-	c.JSON(http.StatusOK, node)
+	return def
 }
 
-func getNodes(c *gin.Context) {
-	mu.RLock()
-	defer mu.RUnlock()
-
-	var nodeList []*Node
-	for _, n := range nodes {
-		nodeList = append(nodeList, n)
+func envInt(key string, def int) int {
+	if v, err := strconv.Atoi(os.Getenv(key)); err == nil {
+		return v
 	}
-	c.JSON(http.StatusOK, nodeList)
+	return def
+}
+
+func envDuration(key string, def time.Duration) time.Duration {
+	if v, err := time.ParseDuration(os.Getenv(key)); err == nil {
+		return v
+	}
+	return def
 }

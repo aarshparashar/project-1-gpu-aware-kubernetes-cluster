@@ -1,0 +1,74 @@
+services:
+  control-plane:
+    build:
+      context: ../..
+      dockerfile: control_plane/Dockerfile
+    environment:
+      DEFAULT_TENANT_GPU_QUOTA: "8"
+      NODE_TIMEOUT: "15s"
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  worker-a100:
+    build: &worker-build
+      context: ../..
+      dockerfile: worker/Dockerfile
+    environment: &worker-env
+      CONTROL_PLANE_URL: http://control-plane:8080
+      HEARTBEAT_SECONDS: "5"
+      NODE_ID: a100-0
+      GPU_TYPE: a100
+      GPU_CAPACITY: "8"
+      MEMORY_GIB: "640"
+    depends_on:
+      control-plane: { condition: service_healthy }
+
+  worker-h100:
+    build: *worker-build
+    environment:
+      <<: *worker-env
+      NODE_ID: h100-0
+      GPU_TYPE: h100
+      GPU_CAPACITY: "8"
+      MEMORY_GIB: "640"
+    depends_on:
+      control-plane: { condition: service_healthy }
+
+  worker-t4:
+    build: *worker-build
+    environment:
+      <<: *worker-env
+      NODE_ID: t4-0
+      GPU_TYPE: t4
+      GPU_CAPACITY: "4"
+      MEMORY_GIB: "64"
+    depends_on:
+      control-plane: { condition: service_healthy }
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+    depends_on:
+      - control-plane
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus

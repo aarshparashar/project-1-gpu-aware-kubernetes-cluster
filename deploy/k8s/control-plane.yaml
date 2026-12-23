@@ -6,7 +6,10 @@ metadata:
   labels:
     app: control-plane
 spec:
-  replicas: 2
+  # In-memory state: running more than one replica would split the cluster view.
+  replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: control-plane
@@ -27,6 +30,11 @@ spec:
           limits:
             cpu: 250m
             memory: 256Mi
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8080
+          periodSeconds: 5
         livenessProbe:
           httpGet:
             path: /health

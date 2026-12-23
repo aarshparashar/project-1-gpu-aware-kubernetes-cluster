@@ -1,0 +1,114 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: gpu-sim
+---
+# State is held in memory, so the control plane must run as a single replica.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: control-plane
+  namespace: gpu-sim
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: { app: control-plane }
+  template:
+    metadata:
+      labels: { app: control-plane }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: /metrics
+    spec:
+      containers:
+        - name: control-plane
+          image: gpu-control-plane:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+          env:
+            - { name: DEFAULT_TENANT_GPU_QUOTA, value: "8" }
+          resources:
+            requests: { cpu: 100m, memory: 64Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+          readinessProbe:
+            httpGet: { path: /health, port: 8080 }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: 8080 }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: control-plane
+  namespace: gpu-sim
+spec:
+  type: NodePort
+  selector: { app: control-plane }
+  ports:
+    - port: 8080
+      targetPort: 8080
+      nodePort: 30080
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: worker-a100
+  namespace: gpu-sim
+spec:
+  serviceName: worker-a100
+  replicas: 2
+  selector:
+    matchLabels: { app: worker, gpu: a100 }
+  template:
+    metadata:
+      labels: { app: worker, gpu: a100 }
+    spec:
+      containers:
+        - name: worker
+          image: gpu-worker:dev
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: NODE_ID
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+            - { name: CONTROL_PLANE_URL, value: "http://control-plane:8080" }
+            - { name: GPU_TYPE, value: a100 }
+            - { name: GPU_CAPACITY, value: "8" }
+            - { name: MEMORY_GIB, value: "640" }
+          resources:
+            requests: { cpu: 25m, memory: 32Mi }
+            limits: { cpu: 100m, memory: 64Mi }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: worker-t4
+  namespace: gpu-sim
+spec:
+  serviceName: worker-t4
+  replicas: 1
+  selector:
+    matchLabels: { app: worker, gpu: t4 }
+  template:
+    metadata:
+      labels: { app: worker, gpu: t4 }
+    spec:
+      containers:
+        - name: worker
+          image: gpu-worker:dev
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: NODE_ID
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+            - { name: CONTROL_PLANE_URL, value: "http://control-plane:8080" }
+            - { name: GPU_TYPE, value: t4 }
+            - { name: GPU_CAPACITY, value: "4" }
+            - { name: MEMORY_GIB, value: "64" }
+          resources:
+            requests: { cpu: 25m, memory: 32Mi }
+            limits: { cpu: 100m, memory: 64Mi }

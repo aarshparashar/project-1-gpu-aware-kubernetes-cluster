@@ -1,14 +1,13 @@
-FROM golang:1.21-alpine AS builder
-
-WORKDIR /app
+FROM golang:1.23-alpine AS builder
+WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/control-plane ./control_plane
 
-COPY control_plane/ ./control_plane/
-RUN CGO_ENABLED=0 GOOS=linux go build -o /control-plane ./control_plane/main.go
-
-FROM alpine:latest
-WORKDIR /root/
-COPY --from=builder /control-plane .
+FROM alpine:3.20
+RUN adduser -D -u 10001 app
+USER app
+COPY --from=builder /out/control-plane /usr/local/bin/control-plane
 EXPOSE 8080
-CMD ["./control-plane"]
+ENTRYPOINT ["control-plane"]
