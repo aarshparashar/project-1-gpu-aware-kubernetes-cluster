@@ -1,0 +1,5 @@
+build/
+*.test
+.terraform/
+*.tfstate*
+.DS_Store

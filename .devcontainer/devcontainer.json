@@ -1,0 +1,16 @@
+{
+  "name": "gpu-aware-k8s-sim",
+  "image": "mcr.microsoft.com/devcontainers/go:1-1.23-bookworm",
+  "features": {
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {},
+    "ghcr.io/devcontainers/features/kubectl-helm-minikube:1": { "minikube": "none" }
+  },
+  "postCreateCommand": "bash .devcontainer/post-create.sh",
+  "forwardPorts": [8080, 9090, 3000],
+  "portsAttributes": {
+    "8080": { "label": "control-plane" },
+    "9090": { "label": "prometheus" },
+    "3000": { "label": "grafana" }
+  },
+  "hostRequirements": { "cpus": 4 }
+}
