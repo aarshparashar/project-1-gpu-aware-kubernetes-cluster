@@ -24,10 +24,10 @@ post_job()  { curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/api/v1/jobs"
 nodes_healthy() { [ "$(curl -s "$BASE/api/v1/nodes" | jq '[.[] | select(.healthy)] | length')" -ge 3 ]; }
 wait_for "3 healthy worker nodes registered" 60 nodes_healthy
 
-TRAIN="smoke-train-$RUN"; INFER="smoke-infer-$RUN"; TYPED="smoke-h100-$RUN"
+TRAIN="smoke-train-$RUN"; INFER="smoke-infer-$RUN"; TYPED="smoke-a100-$RUN"
 [ "$(post_job "{\"id\":\"$TRAIN\",\"tenant\":\"smoke\",\"priority\":5,\"gpu_req\":4,\"memory_req\":80,\"duration_seconds\":4}")" = 201 ] || fail "submit train"
 [ "$(post_job "{\"id\":\"$INFER\",\"tenant\":\"smoke\",\"priority\":1,\"gpu_req\":1,\"memory_req\":8,\"gpu_type\":\"t4\",\"duration_seconds\":4}")" = 201 ] || fail "submit infer"
-[ "$(post_job "{\"id\":\"$TYPED\",\"tenant\":\"smoke\",\"priority\":1,\"gpu_req\":2,\"gpu_type\":\"h100\",\"duration_seconds\":4}")" = 201 ] || fail "submit typed"
+[ "$(post_job "{\"id\":\"$TYPED\",\"tenant\":\"smoke\",\"priority\":1,\"gpu_req\":2,\"gpu_type\":\"a100\",\"duration_seconds\":4}")" = 201 ] || fail "submit typed"
 
 # Admission control: duplicates and jobs larger than the tenant quota are refused.
 [ "$(post_job "{\"id\":\"$TRAIN\",\"gpu_req\":1}")" = 409 ] || fail "duplicate not rejected"
@@ -39,8 +39,13 @@ for j in "$TRAIN" "$INFER" "$TYPED"; do
 done
 
 # GPU awareness: typed jobs must land on a node of that GPU type.
-case "$(node_of "$INFER")" in t4-*) echo "ok: t4 job placed on $(node_of "$INFER")";; *) fail "t4 job on $(node_of "$INFER")";; esac
-case "$(node_of "$TYPED")" in h100-*) echo "ok: h100 job placed on $(node_of "$TYPED")";; *) fail "h100 job on $(node_of "$TYPED")";; esac
+gpu_type_of_node() { curl -s "$BASE/api/v1/nodes" | jq -r --arg id "$1" '.[] | select(.id == $id) | .gpu_type'; }
+for pair in "$INFER:t4" "$TYPED:a100"; do
+  j=${pair%%:*}; want=${pair##*:}
+  node=$(node_of "$j"); got=$(gpu_type_of_node "$node")
+  [ "$got" = "$want" ] || fail "$j wanted $want but ran on $node ($got)"
+  echo "ok: $want job placed on $node"
+done
 
 is_completed() { [ "$(status_of "$1")" = completed ]; }
 for j in "$TRAIN" "$INFER" "$TYPED"; do
