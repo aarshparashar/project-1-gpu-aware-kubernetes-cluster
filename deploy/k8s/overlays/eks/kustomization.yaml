@@ -1,0 +1,21 @@
+# EKS overlay: pull images from ECR and expose the API through a cloud load balancer.
+# Replace ACCOUNT_ID/REGION with the values printed by `terraform output`.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+images:
+  - name: gpu-control-plane
+    newName: ACCOUNT_ID.dkr.ecr.REGION.amazonaws.com/gpu-control-plane
+    newTag: latest
+  - name: gpu-worker
+    newName: ACCOUNT_ID.dkr.ecr.REGION.amazonaws.com/gpu-worker
+    newTag: latest
+patches:
+  - target: { kind: Service, name: control-plane }
+    patch: |-
+      - op: replace
+        path: /spec/type
+        value: LoadBalancer
+      - op: remove
+        path: /spec/ports/0/nodePort

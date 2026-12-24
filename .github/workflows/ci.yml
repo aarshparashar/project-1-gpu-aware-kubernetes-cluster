@@ -9,8 +9,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Vet
@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: test
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Start stack
         run: docker compose -f deploy/compose/docker-compose.yml up -d --build --wait
       - name: Smoke test
@@ -35,3 +35,50 @@ jobs:
       - name: Stop stack
         if: always()
         run: docker compose -f deploy/compose/docker-compose.yml down -v
+
+  kind:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install kind
+        run: |
+          curl -fsSLo kind https://kind.sigs.k8s.io/dl/v0.33.0/kind-linux-amd64
+          sudo install -m 0755 kind /usr/local/bin/kind
+      - name: Create cluster, load images, deploy
+        run: make kind-up
+      - name: Smoke test
+        run: bash scripts/smoke_test.sh
+      - name: Prometheus scrapes the control plane
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS 'http://localhost:9090/api/v1/query?query=up%7Bjob%3D%22control-plane%22%7D' | grep -q '"value":\[[^]]*,"1"\]'; then
+              echo "control-plane target is up"; exit 0
+            fi
+            sleep 2
+          done
+          echo "Prometheus never saw the control plane as up"; exit 1
+      - name: Dump cluster state on failure
+        if: failure()
+        run: |
+          kubectl -n gpu-sim get all -o wide
+          kubectl -n gpu-sim describe pods
+          kubectl -n gpu-sim logs deploy/control-plane --tail=200
+
+  terraform:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: deploy/terraform
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
+      - name: Format check
+        run: terraform fmt -check -recursive
+      - name: Init (no backend, no AWS credentials needed)
+        run: terraform init -backend=false
+      - name: Validate
+        run: terraform validate
+      - name: Render EKS Kustomize overlay
+        working-directory: .
+        run: kubectl kustomize deploy/k8s/overlays/eks > /dev/null

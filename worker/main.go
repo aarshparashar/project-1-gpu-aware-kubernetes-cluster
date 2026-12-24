@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand"
@@ -17,6 +18,8 @@ import (
 	"syscall"
 	"time"
 )
+
+var errGone = errors.New("job no longer assigned to this node")
 
 type job struct {
 	ID              string `json:"id"`
@@ -99,10 +102,17 @@ func (w *worker) tick(ctx context.Context) {
 // sync starts a timer for each newly assigned job. Registering first matters:
 // a node must be known before jobs can be assigned, so the heartbeat above is
 // what makes the next poll return work.
+//
+// reported holds jobs whose completion the control plane has acknowledged but
+// which may still appear in this poll. Once a job is absent from the assigned
+// list the control plane has moved on, so it is forgotten; this keeps the set
+// bounded by the number of in-flight jobs instead of growing forever.
 func (w *worker) sync(ctx context.Context, assigned []job) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	current := make(map[string]bool, len(assigned))
 	for _, j := range assigned {
+		current[j.ID] = true
 		if _, ok := w.running[j.ID]; ok || w.reported[j.ID] {
 			continue
 		}
@@ -110,19 +120,35 @@ func (w *worker) sync(ctx context.Context, assigned []job) {
 		w.log.Info("job running", "job", j.ID, "gpus", j.GPUReq, "duration_s", j.DurationSeconds)
 		go w.finish(ctx, j)
 	}
+	for id := range w.reported {
+		if !current[id] {
+			delete(w.reported, id)
+		}
+	}
 }
 
+// finish waits out the job's duration, then reports completion. It retries
+// with capped exponential backoff until the control plane accepts it: giving
+// up would leave the job "running" there forever and leak its GPUs.
 func (w *worker) finish(ctx context.Context, j job) {
 	select {
 	case <-ctx.Done():
 		return
 	case <-time.After(time.Duration(j.DurationSeconds) * time.Second):
 	}
-	for attempt := 0; attempt < 5; attempt++ {
-		if err := w.do(ctx, http.MethodPost, "/api/v1/jobs/"+j.ID+"/complete", nil, nil); err == nil {
+	backoff := time.Second
+	for {
+		err := w.do(ctx, http.MethodPost, "/api/v1/jobs/"+j.ID+"/complete", map[string]string{"node_id": w.id}, nil)
+		if err == nil || errors.Is(err, errGone) {
 			break
 		}
-		time.Sleep(time.Second)
+		w.log.Warn("completion report failed; retrying", "job", j.ID, "error", err, "backoff", backoff)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(backoff):
+		}
+		backoff = min(backoff*2, 30*time.Second)
 	}
 	w.mu.Lock()
 	delete(w.running, j.ID)
@@ -148,6 +174,11 @@ func (w *worker) do(ctx context.Context, method, path string, in, out any) error
 		return err
 	}
 	defer resp.Body.Close()
+	// 404/409 mean the control plane no longer considers this job ours (for
+	// example it was requeued after a missed heartbeat); retrying cannot help.
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusConflict {
+		return fmt.Errorf("%s %s: %w (status %d)", method, path, errGone, resp.StatusCode)
+	}
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("%s %s: status %d", method, path, resp.StatusCode)
 	}

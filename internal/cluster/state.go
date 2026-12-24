@@ -174,8 +174,10 @@ func (s *State) AssignJob(jobID, nodeID string) (Job, error) {
 	return copyJob(job), nil
 }
 
-// CompleteJob marks a running job finished and releases its resources.
-func (s *State) CompleteJob(jobID string) (Job, error) {
+// CompleteJob marks a running job finished and releases its resources. The
+// reporting node must be the one the job is currently placed on: after a
+// requeue, a late report from the old node must not free the new node's GPUs.
+func (s *State) CompleteJob(jobID, nodeID string) (Job, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -185,6 +187,9 @@ func (s *State) CompleteJob(jobID string) (Job, error) {
 	}
 	if job.Status != StatusRunning {
 		return Job{}, ErrNotRunning
+	}
+	if job.NodeID != nodeID {
+		return Job{}, ErrWrongNode
 	}
 	s.releaseLocked(job)
 	now := s.now()

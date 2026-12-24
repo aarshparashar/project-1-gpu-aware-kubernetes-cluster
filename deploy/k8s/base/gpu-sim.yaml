@@ -55,6 +55,16 @@ spec:
       targetPort: 8080
       nodePort: 30080
 ---
+# Headless governing Service required by the StatefulSet (gives each pod a stable DNS name).
+apiVersion: v1
+kind: Service
+metadata:
+  name: worker-a100
+  namespace: gpu-sim
+spec:
+  clusterIP: None
+  selector: { app: worker, gpu: a100 }
+---
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -83,6 +93,16 @@ spec:
           resources:
             requests: { cpu: 25m, memory: 32Mi }
             limits: { cpu: 100m, memory: 64Mi }
+---
+# Headless governing Service required by the StatefulSet (gives each pod a stable DNS name).
+apiVersion: v1
+kind: Service
+metadata:
+  name: worker-t4
+  namespace: gpu-sim
+spec:
+  clusterIP: None
+  selector: { app: worker, gpu: t4 }
 ---
 apiVersion: apps/v1
 kind: StatefulSet

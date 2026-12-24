@@ -28,8 +28,10 @@ kind-up:
 	docker build -t gpu-control-plane:dev -f control_plane/Dockerfile .
 	docker build -t gpu-worker:dev -f worker/Dockerfile .
 	kind load docker-image gpu-control-plane:dev gpu-worker:dev --name gpu-sim
-	kubectl apply -f deploy/kind/gpu-sim.yaml
-	kubectl -n gpu-sim rollout status deploy/control-plane --timeout=120s
+	kubectl apply -k deploy/k8s/base
+	kubectl -n gpu-sim rollout status deploy/control-plane --timeout=180s
+	kubectl -n gpu-sim rollout status deploy/prometheus --timeout=180s
+	kubectl -n gpu-sim rollout status statefulset/worker-a100 --timeout=180s
 
 kind-down:
 	kind delete cluster --name gpu-sim

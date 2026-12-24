@@ -68,7 +68,7 @@ func statusFor(err error) int {
 		return http.StatusNotFound
 	case errors.Is(err, cluster.ErrNodeNotFound):
 		return http.StatusBadRequest
-	case errors.Is(err, cluster.ErrDuplicate), errors.Is(err, cluster.ErrNotPending), errors.Is(err, cluster.ErrNotRunning),
+	case errors.Is(err, cluster.ErrDuplicate), errors.Is(err, cluster.ErrNotPending), errors.Is(err, cluster.ErrNotRunning), errors.Is(err, cluster.ErrWrongNode),
 		errors.Is(err, cluster.ErrInsufficientCapacity), errors.Is(err, cluster.ErrGPUTypeMismatch), errors.Is(err, cluster.ErrNodeUnhealthy):
 		return http.StatusConflict
 	case errors.Is(err, cluster.ErrQuotaExceeded):
@@ -156,7 +156,14 @@ func (s *Server) place(jobID, nodeID string) (cluster.Job, error) {
 }
 
 func (s *Server) completeJob(c *gin.Context) {
-	job, err := s.state.CompleteJob(c.Param("id"))
+	var req struct {
+		NodeID string `json:"node_id" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "node_id is required"})
+		return
+	}
+	job, err := s.state.CompleteJob(c.Param("id"), req.NodeID)
 	if err != nil {
 		fail(c, err)
 		return

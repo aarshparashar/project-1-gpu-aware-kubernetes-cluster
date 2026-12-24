@@ -20,6 +20,7 @@ var (
 	ErrNodeNotFound         = errors.New("node not found")
 	ErrNotPending           = errors.New("job is not pending")
 	ErrNotRunning           = errors.New("job is not running")
+	ErrWrongNode            = errors.New("job is not running on this node")
 	ErrNodeUnhealthy        = errors.New("node is unhealthy")
 	ErrGPUTypeMismatch      = errors.New("node GPU type does not match job requirement")
 	ErrInsufficientCapacity = errors.New("node lacks GPU or memory capacity")

@@ -47,6 +47,12 @@ for pair in "$INFER:t4" "$TYPED:a100"; do
   echo "ok: $want job placed on $node"
 done
 
+# Ownership: only the node a job is placed on may report it complete.
+code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/api/v1/jobs/$TRAIN/complete" \
+  -H 'Content-Type: application/json' -d '{"node_id":"impostor"}')
+[ "$code" = 409 ] || fail "completion from a foreign node returned $code, want 409"
+echo "ok: foreign node cannot complete $TRAIN"
+
 is_completed() { [ "$(status_of "$1")" = completed ]; }
 for j in "$TRAIN" "$INFER" "$TYPED"; do
   wait_for "$j completed by worker" 40 is_completed "$j"

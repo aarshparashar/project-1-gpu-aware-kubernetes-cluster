@@ -1,8 +1,12 @@
+# EKS + ECR scaffolding for running the simulator in AWS. Validated in CI with
+# `terraform validate`; intentionally not applied (it would create billable resources).
 terraform {
+  required_version = ">= 1.5.7"
+
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "~> 5.0"
+      version = "~> 6.59"
     }
   }
 }
@@ -11,53 +15,86 @@ provider "aws" {
   region = var.aws_region
 }
 
-# VPC Configuration
+locals {
+  name = "gpu-aware-cluster"
+  tags = {
+    Environment = "dev"
+    Project     = "project-1-gpu-aware-kubernetes-cluster"
+  }
+}
+
+data "aws_availability_zones" "available" {
+  filter {
+    name   = "opt-in-status"
+    values = ["opt-in-not-required"]
+  }
+}
+
 module "vpc" {
   source  = "terraform-aws-modules/vpc/aws"
-  version = "5.5.0"
+  version = "~> 6.9"
 
-  name = "gpu-aware-k8s-vpc"
+  name = "${local.name}-vpc"
   cidr = "10.0.0.0/16"
 
-  azs             = ["${var.aws_region}a", "${var.aws_region}b", "${var.aws_region}c"]
+  azs             = slice(data.aws_availability_zones.available.names, 0, 3)
   private_subnets = ["10.0.1.0/24", "10.0.2.0/24", "10.0.3.0/24"]
   public_subnets  = ["10.0.101.0/24", "10.0.102.0/24", "10.0.103.0/24"]
 
   enable_nat_gateway = true
   single_nat_gateway = true
-  enable_vpn_gateway = false
 
-  tags = {
-    Environment = "dev"
-    Project     = "resume-project-1"
-  }
+  # Tags the AWS load balancer integration uses to pick subnets for Service type LoadBalancer.
+  public_subnet_tags  = { "kubernetes.io/role/elb" = 1 }
+  private_subnet_tags = { "kubernetes.io/role/internal-elb" = 1 }
+
+  tags = local.tags
 }
 
-# EKS Cluster
 module "eks" {
   source  = "terraform-aws-modules/eks/aws"
-  version = "~> 19.0"
+  version = "~> 21.31"
 
-  cluster_name    = "gpu-aware-cluster"
-  cluster_version = "1.28"
+  name               = local.name
+  kubernetes_version = var.kubernetes_version
 
-  vpc_id                         = module.vpc.vpc_id
-  subnet_ids                     = module.vpc.private_subnets
-  cluster_endpoint_public_access = true
+  endpoint_public_access                   = true
+  enable_cluster_creator_admin_permissions = true
 
-  eks_managed_node_groups = {
-    general = {
-      desired_size = 2
-      min_size     = 1
-      max_size     = 3
+  vpc_id     = module.vpc.vpc_id
+  subnet_ids = module.vpc.private_subnets
 
-      instance_types = ["t3.medium"]
-      capacity_type  = "ON_DEMAND"
+  addons = {
+    coredns    = {}
+    kube-proxy = {}
+    vpc-cni = {
+      before_compute = true
     }
   }
 
-  tags = {
-    Environment = "dev"
-    Project     = "resume-project-1"
+  # The simulator only needs CPU: GPUs are modelled in software, so no GPU instances are required.
+  eks_managed_node_groups = {
+    general = {
+      instance_types = ["t3.medium"]
+      min_size       = 1
+      max_size       = 3
+      desired_size   = 2
+    }
   }
+
+  tags = local.tags
+}
+
+resource "aws_ecr_repository" "images" {
+  for_each = toset(["gpu-control-plane", "gpu-worker"])
+
+  name                 = each.key
+  image_tag_mutability = "MUTABLE"
+  force_delete         = true
+
+  image_scanning_configuration {
+    scan_on_push = true
+  }
+
+  tags = local.tags
 }

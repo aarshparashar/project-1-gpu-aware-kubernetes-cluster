@@ -60,10 +60,16 @@ func TestEndToEndSchedulingFlow(t *testing.T) {
 		t.Fatalf("expected j1 running on n1, got %d %s", code, body)
 	}
 
-	if code, _ := call(t, s, "POST", "/api/v1/jobs/j1/complete", nil); code != 200 {
+	if code, _ := call(t, s, "POST", "/api/v1/jobs/j1/complete", nil); code != 400 {
+		t.Fatalf("complete without node_id should be 400, got %d", code)
+	}
+	if code, _ := call(t, s, "POST", "/api/v1/jobs/j1/complete", map[string]any{"node_id": "other"}); code != 409 {
+		t.Fatalf("complete from wrong node should be 409, got %d", code)
+	}
+	if code, _ := call(t, s, "POST", "/api/v1/jobs/j1/complete", map[string]any{"node_id": "n1"}); code != 200 {
 		t.Fatalf("complete: %d", code)
 	}
-	if code, _ := call(t, s, "POST", "/api/v1/jobs/j1/complete", nil); code != 409 {
+	if code, _ := call(t, s, "POST", "/api/v1/jobs/j1/complete", map[string]any{"node_id": "n1"}); code != 409 {
 		t.Fatalf("second complete should be 409, got %d", code)
 	}
 }

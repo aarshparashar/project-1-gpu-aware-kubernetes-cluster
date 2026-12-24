@@ -83,13 +83,13 @@ func TestCompleteReleasesResources(t *testing.T) {
 	if _, err := s.AssignJob("j1", "n1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CompleteJob("j1"); err != nil {
+	if _, err := s.CompleteJob("j1", "n1"); err != nil {
 		t.Fatal(err)
 	}
 	if n := s.Nodes()[0]; n.GPUUsed != 0 {
 		t.Fatalf("GPUs not released: %+v", n)
 	}
-	if _, err := s.CompleteJob("j1"); !errors.Is(err, ErrNotRunning) {
+	if _, err := s.CompleteJob("j1", "n1"); !errors.Is(err, ErrNotRunning) {
 		t.Fatalf("double complete: %v", err)
 	}
 }
@@ -133,5 +133,17 @@ func TestStaleNodeJobsAreRequeued(t *testing.T) {
 	}
 	if _, err := s.AssignJob("j1", "n1"); !errors.Is(err, ErrNodeUnhealthy) {
 		t.Fatalf("unhealthy node must not accept work: %v", err)
+	}
+
+	// j1 moves to n2; a late completion from n1 must not touch it.
+	mustNode(t, s, "n2", 2, 100)
+	if _, err := s.AssignJob("j1", "n2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CompleteJob("j1", "n1"); !errors.Is(err, ErrWrongNode) {
+		t.Fatalf("stale node completed a job it no longer owns: %v", err)
+	}
+	if j, _ := s.GetJob("j1"); j.Status != StatusRunning || j.NodeID != "n2" {
+		t.Fatalf("job disturbed by stale completion: %+v", j)
 	}
 }

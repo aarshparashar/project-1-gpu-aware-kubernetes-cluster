@@ -3,9 +3,10 @@
   "image": "mcr.microsoft.com/devcontainers/base:bookworm",
   "features": {
     "ghcr.io/devcontainers/features/sshd:1": {},
-    "ghcr.io/devcontainers/features/go:1": { "version": "1.23" },
+    "ghcr.io/devcontainers/features/go:1": { "version": "1.26" },
     "ghcr.io/devcontainers/features/docker-in-docker:2": {},
-    "ghcr.io/devcontainers/features/kubectl-helm-minikube:1": { "minikube": "none" }
+    "ghcr.io/devcontainers/features/kubectl-helm-minikube:1": { "version": "1.36.4", "minikube": "none" },
+    "ghcr.io/devcontainers/features/terraform:1": { "version": "1.17.3" }
   },
   "postCreateCommand": "bash .devcontainer/post-create.sh",
   "forwardPorts": [8080, 9090, 3000],

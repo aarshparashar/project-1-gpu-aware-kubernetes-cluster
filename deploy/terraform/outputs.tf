@@ -17,3 +17,8 @@ output "cluster_name" {
   description = "Kubernetes Cluster Name"
   value       = module.eks.cluster_name
 }
+
+output "ecr_repository_urls" {
+  description = "Push targets for the control-plane and worker images"
+  value       = { for k, r in aws_ecr_repository.images : k => r.repository_url }
+}
